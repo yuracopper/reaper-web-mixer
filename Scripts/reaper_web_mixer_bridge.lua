@@ -22,6 +22,7 @@ end
 local last_clock = os.clock and os.clock() or 0
 local last_precise = reaper.time_precise()
 local last_heartbeat = 0
+local last_gr_update = 0
 
 -- ============================================================
 -- JSON Encoder & Decoder
@@ -846,6 +847,30 @@ end
 -- Main Bridge Event Loop & System Monitor
 -- ============================================================
 
+local function is_dynamics_fx(tr, fx_idx)
+  local ok, buf = reaper.TrackFX_GetNamedConfigParm(tr, fx_idx, "GainReduction_dB")
+  if not ok or not buf or buf == "" then return false, 0 end
+  local v = tonumber(buf)
+  if v and v < -0.05 then
+    return true, v
+  end
+  local _, name = reaper.TrackFX_GetFXName(tr, fx_idx, "")
+  local lname = name:lower()
+  if not lname:find("waves") then
+    return true, (v or 0)
+  end
+  if lname:find("comp") or lname:find("cla%-") or lname:find("1176") or lname:find("la2a") or
+     lname:find("la3a") or lname:find("limit") or lname:find("maxim") or lname:find("l1") or
+     lname:find("l2") or lname:find("l3") or lname:find("rvox") or lname:find("mv2") or
+     lname:find("c1") or lname:find("c4") or lname:find("c6") or lname:find("puigchild") or
+     lname:find("pie") or lname:find("dbx") or lname:find("api 2500") or lname:find("rs124") or
+     lname:find("gate") or lname:find("deess") or lname:find("de%-ess") or lname:find("axx") or
+     lname:find("leveler") or lname:find("dyn") then
+    return true, (v or 0)
+  end
+  return false, 0
+end
+
 local function bridge_loop()
   -- Check if another newer instance took over
   local current_instance = reaper.GetExtState(EXT_SECTION, "running_instance")
@@ -897,6 +922,38 @@ local function bridge_loop()
       last_xrun = last_audio_xrun
     }), false)
     last_heartbeat = now
+  end
+
+  -- 3. Live Gain Reduction (GR) tracking for dynamics processors (~30-33 Hz)
+  if now - last_gr_update >= 0.030 then
+    local gr_parts = {}
+    local num_tracks = reaper.CountTracks(0)
+    for i = 0, num_tracks do
+      local tr = (i == 0) and reaper.GetMasterTrack(0) or reaper.GetTrack(0, i - 1)
+      if tr then
+        local cnt = reaper.TrackFX_GetCount(tr)
+        local total_gr = 0
+        local has_comp = false
+        for fx = 0, cnt - 1 do
+          if reaper.TrackFX_GetEnabled(tr, fx) then
+            local is_dyn, gr_val = is_dynamics_fx(tr, fx)
+            if is_dyn then
+              has_comp = true
+              if gr_val < -0.05 then
+                total_gr = total_gr + gr_val
+              end
+            end
+          end
+        end
+        if has_comp then
+          local rounded = math.floor(total_gr * 10 + 0.5) / 10
+          if math.abs(rounded) < 0.05 then rounded = 0 end
+          table.insert(gr_parts, tostring(i) .. ":" .. tostring(rounded))
+        end
+      end
+    end
+    reaper.SetExtState(EXT_SECTION, "gr", table.concat(gr_parts, ","), false)
+    last_gr_update = now
   end
 
   -- Check for incoming command

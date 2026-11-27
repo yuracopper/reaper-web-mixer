@@ -654,6 +654,39 @@
       border-color: var(--accent-cyan);
     }
 
+    /* Meter Cluster */
+    .meter-cluster {
+      display: flex;
+      gap: 3px;
+      align-items: stretch;
+      position: relative;
+    }
+
+    /* Gain Reduction (GR) Meter Bar */
+    .gr-meter-wrap {
+      width: 4px;
+      background: #090b0e;
+      border: 1px solid #1f242e;
+      border-radius: 2px;
+      position: relative;
+      overflow: hidden;
+      display: none; /* hidden until dynamics processor is detected on track */
+      flex-direction: column;
+      justify-content: flex-start; /* Fills downwards from 0 dB at top */
+      padding: 1px 0;
+    }
+    .gr-meter-wrap.active {
+      display: flex;
+    }
+    .gr-meter-fill {
+      width: 100%;
+      height: 0%;
+      background: linear-gradient(180deg, #ffb703 0%, #ff7700 35%, #ff2a44 80%, #d90429 100%);
+      border-radius: 1px;
+      transition: height 0.03s linear;
+      box-shadow: 0 0 4px rgba(255, 42, 68, 0.4);
+    }
+
     /* Dual Stereo Meters */
     .stereo-meters {
       display: flex;
@@ -1443,7 +1476,8 @@
       projectInputs: null,
       trackInputsMap: {},
       activeFxCategory: "all",
-      stripWidthMode: 0 // 0: normal (110px), 1: wide (145px), 2: compact (82px)
+      stripWidthMode: 0, // 0: normal (110px), 1: wide (145px), 2: compact (82px)
+      tracksGR: {} // trackIndex -> live GainReduction in dB
     };
 
     const STRIP_WIDTHS = ["110px", "145px", "82px"];
@@ -1513,7 +1547,7 @@
 
     async function sendNextBatch() {
       g_batch_tick++;
-      let reqStr = "TRACK;TRANSPORT;BEATPOS";
+      let reqStr = "TRACK;TRANSPORT;BEATPOS;GET/EXTSTATE/reaper_web_mixer/gr";
       if (g_req_queue.length > 0) {
         reqStr += ";" + g_req_queue.join(";");
         g_req_queue = [];
@@ -1640,6 +1674,24 @@
           const val = tok[3] || "";
           if (key === "heartbeat") {
             heartbeat = val;
+          } else if (key === "gr") {
+            const grMap = {};
+            if (val) {
+              const pairs = val.split(",");
+              for (let i = 0; i < pairs.length; i++) {
+                const p = pairs[i];
+                const colonIdx = p.indexOf(":");
+                if (colonIdx > 0) {
+                  const tIdx = parseInt(p.substring(0, colonIdx));
+                  const grVal = parseFloat(p.substring(colonIdx + 1));
+                  if (!isNaN(tIdx) && !isNaN(grVal)) {
+                    grMap[tIdx] = grVal;
+                  }
+                }
+              }
+            }
+            state.tracksGR = grMap;
+            updateAllGRMeters();
           } else if (key === "stats") {
             try {
               const statsObj = JSON.parse(val);
@@ -1878,14 +1930,19 @@
             <div class="fader-cap" id="fader-cap-${track.index}"></div>
           </div>
 
-          <div class="stereo-meters">
-            <div class="meter-bar">
-              <div class="meter-clip-led" id="clip-l-${track.index}"></div>
-              <div class="meter-fill" id="meter-l-${track.index}"></div>
+          <div class="meter-cluster">
+            <div class="gr-meter-wrap" id="gr-wrap-${track.index}" title="Gain Reduction">
+              <div class="gr-meter-fill" id="gr-fill-${track.index}"></div>
             </div>
-            <div class="meter-bar">
-              <div class="meter-clip-led" id="clip-r-${track.index}"></div>
-              <div class="meter-fill" id="meter-r-${track.index}"></div>
+            <div class="stereo-meters">
+              <div class="meter-bar">
+                <div class="meter-clip-led" id="clip-l-${track.index}"></div>
+                <div class="meter-fill" id="meter-l-${track.index}"></div>
+              </div>
+              <div class="meter-bar">
+                <div class="meter-clip-led" id="clip-r-${track.index}"></div>
+                <div class="meter-fill" id="meter-r-${track.index}"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -1915,6 +1972,7 @@
         }
         updateFaderCapPosition(t.index, t.volume);
       });
+      updateAllGRMeters();
     }
 
     function updateStripDOM(track) {
@@ -1992,6 +2050,61 @@
       if (peakDb >= 0) {
         if (clipL) clipL.classList.add("clipped");
         if (clipR) clipR.classList.add("clipped");
+      }
+
+      // Live Gain Reduction (GR) meter update for this track
+      const grWrap = document.getElementById("gr-wrap-" + track.index);
+      const grFill = document.getElementById("gr-fill-" + track.index);
+      if (grWrap && grFill && state.tracksGR) {
+        if (track.index in state.tracksGR) {
+          if (!grWrap.classList.contains("active")) {
+            grWrap.classList.add("active");
+          }
+          const grDb = state.tracksGR[track.index] || 0;
+          const grAbs = Math.abs(grDb);
+          let grPct = 0;
+          if (grAbs > 0.05) {
+            grPct = Math.min(100, Math.max(0, (grAbs / 24) * 100));
+          }
+          grFill.style.height = `${grPct}%`;
+          grWrap.title = `Gain Reduction: -${grAbs.toFixed(1)} dB`;
+        } else {
+          if (grWrap.classList.contains("active")) {
+            grWrap.classList.remove("active");
+            grFill.style.height = "0%";
+            grWrap.title = "Gain Reduction";
+          }
+        }
+      }
+    }
+
+    function updateAllGRMeters() {
+      const grMap = state.tracksGR || {};
+      for (let i = 0; i < state.tracks.length; i++) {
+        const t = state.tracks[i];
+        const grWrap = document.getElementById("gr-wrap-" + t.index);
+        const grFill = document.getElementById("gr-fill-" + t.index);
+        if (!grWrap || !grFill) continue;
+
+        if (t.index in grMap) {
+          if (!grWrap.classList.contains("active")) {
+            grWrap.classList.add("active");
+          }
+          const grDb = grMap[t.index] || 0;
+          const grAbs = Math.abs(grDb);
+          let grPct = 0;
+          if (grAbs > 0.05) {
+            grPct = Math.min(100, Math.max(0, (grAbs / 24) * 100));
+          }
+          grFill.style.height = `${grPct}%`;
+          grWrap.title = `Gain Reduction: -${grAbs.toFixed(1)} dB`;
+        } else {
+          if (grWrap.classList.contains("active")) {
+            grWrap.classList.remove("active");
+            grFill.style.height = "0%";
+            grWrap.title = "Gain Reduction";
+          }
+        }
       }
     }
 

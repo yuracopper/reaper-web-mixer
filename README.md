@@ -19,7 +19,9 @@ Turn your **iPad, Android tablet, smartphone, or second monitor** into a profess
 
 ## ✨ Key Features
 
-- **⚡ 33+ FPS Ultra-Smooth Volume Meters:** Instantaneous transient attack, calibrated dB scale, and stereo peak clipping LEDs.
+- **⚡ 33+ FPS Ultra-Smooth Volume & Gain Reduction (GR) Meters:**
+  - Instantaneous transient attack, calibrated dB scale, and stereo peak clipping LEDs.
+  - **Live Dynamic Gain Reduction (GR) Metering:** Automatically detects active compressors, limiters, and dynamics processors (Waves Audio, FabFilter, Cockos ReaComp, UAD, SSL, etc.) and renders an authentic downward-metering red/amber GR bar directly beside the channel level meter, perfectly mirroring REAPER's native mixer behavior.
 - **🎚️ Complete Channel Strip Control:**
   - Precision dB-calibrated faders with dual-rail styling and double-click 0.0 dB reset.
   - Pan controls with center snap and percentage readout.
